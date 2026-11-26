@@ -94,22 +94,41 @@ export default function RegulasiUnduhan() {
   };
 
   // Unduh berkas dengan sistem One-Time Token (sekali unduh langsung hangus & refresh status)
-  const handleDownloadOnce = (docId, token, docTitle) => {
+  const handleDownloadOnce = async (docId, token, docTitle) => {
     if (downloadingDocId) return;
     setDownloadingDocId(docId);
     toast.loading(`Mengunduh berkas "${docTitle}"...`, { id: 'download-single' });
 
-    // Trigger download berkas
-    const downloadUrl = `/api/regulations/download/${token}`;
-    const link = document.createElement('a');
-    link.href = downloadUrl;
-    link.setAttribute('download', '');
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    try {
+      // Unduh via axios blob agar terhubung ke baseURL hosting/lokal secara otomatis
+      const response = await api.get(`/regulations/download/${token}`, {
+        responseType: 'blob'
+      });
 
-    // Seketika amankan kartu dokumen: hapus izin dari browser & kunci kembali
-    setTimeout(() => {
+      // Ambil nama file asli dari header Content-Disposition jika ada, atau fallback ke judul
+      let fileName = `${docTitle}.pdf`;
+      const disposition = response.headers['content-disposition'];
+      if (disposition && disposition.includes('filename=')) {
+        const matches = disposition.match(/filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/);
+        if (matches && matches[1]) {
+          fileName = matches[1].replace(/['"]/g, '');
+        }
+      }
+
+      // Buat blob URL dan picu download asli
+      const blob = new Blob([response.data], {
+        type: response.headers['content-type'] || 'application/octet-stream'
+      });
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.URL.revokeObjectURL(url);
+
+      // Seketika amankan kartu dokumen: hapus izin dari browser & kunci kembali
       const updatedTokens = { ...myTokens };
       delete updatedTokens[docId];
       setMyTokens(updatedTokens);
@@ -119,13 +138,28 @@ export default function RegulasiUnduhan() {
       delete updatedApproved[docId];
       setApprovedDocs(updatedApproved);
 
-      setDownloadingDocId(null);
       toast.success(
-        `Berkas berhasil diunduh. Izin akses otomatis ditutup & dikunci kembali demi keamanan.`,
+        `Berkas "${docTitle}" berhasil diunduh. Izin akses otomatis ditutup & dikunci kembali demi keamanan.`,
         { id: 'download-single', duration: 5000 }
       );
       fetchDocuments();
-    }, 1200);
+    } catch (err) {
+      console.error('Download error:', err);
+      let errorMsg = 'Gagal mengunduh dokumen.';
+      // Jika response blob berisi text error dari server (misal 403 atau 404)
+      if (err.response?.data instanceof Blob) {
+        try {
+          const text = await err.response.data.text();
+          if (text) errorMsg = text;
+        } catch (_) {}
+      } else if (err.response?.data?.error) {
+        errorMsg = err.response.data.error;
+      }
+      toast.error(errorMsg, { id: 'download-single', duration: 6000 });
+      fetchDocuments();
+    } finally {
+      setDownloadingDocId(null);
+    }
   };
 
   const handleRequestAccessSubmit = async (e) => {
@@ -249,7 +283,7 @@ export default function RegulasiUnduhan() {
             return (
               <div
                 key={doc.id}
-                className="bg-white rounded-3xl border border-slate-200 shadow-sm hover:shadow-md transition p-6 flex flex-col justify-between space-y-5"
+                className="bg-white rounded-3xl border border-slate-200 shadow-sm hover:shadow-md transition p-6 flex flex-col justify-between space-y-5 overflow-hidden"
               >
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-2">
@@ -278,7 +312,7 @@ export default function RegulasiUnduhan() {
                     </p>
                   )}
 
-                  <div className="text-[11px] text-slate-500 font-mono pt-1">
+                  <div className="text-[11px] text-slate-500 font-mono pt-1 break-all line-clamp-2">
                     Berkas: {doc.file_path.split('-').pop()}
                   </div>
                 </div>

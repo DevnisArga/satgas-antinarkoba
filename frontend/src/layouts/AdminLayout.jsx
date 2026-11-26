@@ -27,6 +27,7 @@ export default function AdminLayout() {
   const navItems = [
     { to: '/admin', label: 'Dashboard', icon: LayoutDashboard, exact: true },
     { to: '/admin/laporan', label: 'Manajemen Laporan', icon: FileText },
+    { to: '/admin/sidak', label: 'Sidak Lapangan', icon: Shield },
     { to: '/admin/edukasi', label: 'Artikel Edukasi', icon: BookOpen },
     { to: '/admin/berita', label: 'Berita Satgas', icon: Newspaper },
     { to: '/admin/agenda', label: 'Agenda Kegiatan', icon: Calendar },

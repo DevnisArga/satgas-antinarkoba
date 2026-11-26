@@ -39,9 +39,10 @@ async function initDatabase() {
       CREATE TABLE IF NOT EXISTS reports (
         id INT AUTO_INCREMENT PRIMARY KEY,
         tracking_code_hash VARCHAR(255) NOT NULL UNIQUE,
-        source ENUM('internal', 'eksternal') NOT NULL DEFAULT 'internal',
+        source ENUM('internal', 'eksternal', 'sidak') NOT NULL DEFAULT 'internal',
         mode ENUM('anonim', 'teridentifikasi') NOT NULL DEFAULT 'anonim',
         category_id INT,
+        sidak_id INT NULL,
         location VARCHAR(255),
         incident_date DATE,
         incident_time TIME,
@@ -49,6 +50,7 @@ async function initDatabase() {
         involved_parties TEXT,
         extra_info TEXT,
         urgency ENUM('rendah', 'sedang', 'tinggi') DEFAULT 'sedang',
+        tingkat_pelanggaran ENUM('ringan', 'sedang', 'berat') DEFAULT 'sedang',
         status ENUM('diterima', 'diverifikasi', 'ditindaklanjuti', 'selesai', 'ditolak') NOT NULL DEFAULT 'diterima',
         assigned_to INT,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -209,6 +211,75 @@ async function initDatabase() {
         FOREIGN KEY (diberhentikan_oleh) REFERENCES users(id) ON DELETE SET NULL
       ) ENGINE=InnoDB
     `);
+
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS sidak_records (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        nomor_ba_sidak VARCHAR(100) NOT NULL UNIQUE,
+        tanggal_sidak DATE NOT NULL,
+        waktu_sidak TIME NOT NULL,
+        lokasi VARCHAR(255) NOT NULL,
+        tim_petugas TEXT NOT NULL,
+        pihak_ditemui VARCHAR(255),
+        kontak_pihak VARCHAR(100),
+        uraian_temuan TEXT NOT NULL,
+        daftar_barang_bukti TEXT,
+        nama_saksi VARCHAR(255),
+        tingkat_awal ENUM('ringan', 'sedang', 'berat') NOT NULL DEFAULT 'ringan',
+        status_sidak ENUM('draft', 'terverifikasi', 'eskalasi_kasus', 'selesai') NOT NULL DEFAULT 'draft',
+        created_by INT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB
+    `);
+
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS sidak_attachments (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        sidak_id INT NOT NULL,
+        jenis_lampiran ENUM('foto_lokasi', 'foto_barang_bukti', 'dokumen_ttd', 'lainnya') NOT NULL DEFAULT 'foto_barang_bukti',
+        file_path VARCHAR(500) NOT NULL,
+        original_name VARCHAR(255),
+        keterangan VARCHAR(255),
+        uploaded_by INT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (sidak_id) REFERENCES sidak_records(id) ON DELETE CASCADE,
+        FOREIGN KEY (uploaded_by) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB
+    `);
+
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS case_letters (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        report_id INT NOT NULL,
+        jenis_surat ENUM('peringatan', 'panggilan', 'panggilan_ortu', 'pernyataan_wajib_lapor', 'rujukan_konseling', 'bap') NOT NULL,
+        nomor_surat VARCHAR(150) NOT NULL,
+        tanggal_surat DATE NOT NULL,
+        perihal VARCHAR(255) NOT NULL,
+        lampiran_info VARCHAR(100) DEFAULT '-',
+        data_snapshot JSON,
+        file_signed_path VARCHAR(500) NULL,
+        created_by INT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (report_id) REFERENCES reports(id) ON DELETE CASCADE,
+        FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB
+    `);
+
+    // 2b. Migrasi aman untuk tabel reports yang sudah ada sebelumnya
+    try {
+      await db.query(`ALTER TABLE reports MODIFY COLUMN source ENUM('internal', 'eksternal', 'sidak') NOT NULL DEFAULT 'internal'`);
+    } catch (e) { /* abaikan jika sudah sesuai */ }
+
+    const [repCols] = await db.query(`SHOW COLUMNS FROM reports`);
+    const repColNames = repCols.map(c => c.Field);
+    if (!repColNames.includes('sidak_id')) {
+      await db.query(`ALTER TABLE reports ADD COLUMN sidak_id INT NULL AFTER category_id`);
+    }
+    if (!repColNames.includes('tingkat_pelanggaran')) {
+      await db.query(`ALTER TABLE reports ADD COLUMN tingkat_pelanggaran ENUM('ringan', 'sedang', 'berat') DEFAULT 'sedang' AFTER urgency`);
+    }
 
     // 3. Seed kategori dasar jika belum ada
     const [existingCategories] = await db.query('SELECT COUNT(*) as count FROM categories');

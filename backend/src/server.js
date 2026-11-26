@@ -17,6 +17,7 @@ const authRoutes = require('./routes/auth');
 const reportRoutes = require('./routes/reports');
 const trackRoutes = require('./routes/track');
 const adminReportRoutes = require('./routes/adminReports');
+const adminSidakRoutes = require('./routes/adminSidak');
 const dashboardRoutes = require('./routes/dashboard');
 const contentRoutes = require('./routes/content');
 const adminContentRoutes = require('./routes/adminContent');
@@ -105,6 +106,10 @@ app.use(
       'X-Requested-With'
     ],
 
+    exposedHeaders: [
+      'Content-Disposition'
+    ],
+
     optionsSuccessStatus: 204
   })
 );
@@ -188,6 +193,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/reports', reportRoutes);
 app.use('/api/track', trackRoutes);
 app.use('/api/admin/reports', adminReportRoutes);
+app.use('/api/admin/sidak', adminSidakRoutes);
 app.use('/api/admin/dashboard', dashboardRoutes);
 
 app.use(

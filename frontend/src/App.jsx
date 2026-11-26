@@ -29,6 +29,7 @@ import KelolaBerita from './pages/admin/KelolaBerita';
 import KelolaAgenda from './pages/admin/KelolaAgenda';
 import KelolaUsers from './pages/admin/KelolaUsers';
 import KelolaRegulasi from './pages/admin/KelolaRegulasi';
+import KelolaSidak from './pages/admin/KelolaSidak';
 
 function ProtectedRoute({ children }) {
   const { user, loading } = useAuth();
@@ -100,6 +101,7 @@ function App() {
             <Route index element={<Dashboard />} />
             <Route path="laporan" element={<DaftarLaporan />} />
             <Route path="laporan/:id" element={<DetailLaporan />} />
+            <Route path="sidak" element={<KelolaSidak />} />
             <Route path="edukasi" element={<KelolaEdukasi />} />
             <Route path="berita" element={<KelolaBerita />} />
             <Route path="agenda" element={<KelolaAgenda />} />

@@ -2,18 +2,21 @@ import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { 
   Search, Filter, Eye, ChevronLeft, ChevronRight, 
-  FileSpreadsheet, ShieldAlert, FileDown, X, CalendarRange
+  FileSpreadsheet, ShieldAlert, FileDown, X, CalendarRange, UserCheck
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import api from '../../lib/api';
+import { useAuth } from '../../contexts/AuthContext';
 
 export default function DaftarLaporan() {
+  const { user } = useAuth();
   const [reports, setReports] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [sourceFilter, setSourceFilter] = useState('');
   const [urgencyFilter, setUrgencyFilter] = useState('');
+  const [onlyMyTasks, setOnlyMyTasks] = useState(false);
 
   // Modal PDF
   const [showPdfModal, setShowPdfModal] = useState(false);
@@ -26,7 +29,7 @@ export default function DaftarLaporan() {
 
   useEffect(() => {
     fetchReports();
-  }, [statusFilter, sourceFilter, urgencyFilter]);
+  }, [statusFilter, sourceFilter, urgencyFilter, onlyMyTasks]);
 
   const fetchReports = async () => {
     setLoading(true);
@@ -36,6 +39,7 @@ export default function DaftarLaporan() {
       if (sourceFilter) params.append('source', sourceFilter);
       if (urgencyFilter) params.append('urgency', urgencyFilter);
       if (search) params.append('search', search);
+      if (onlyMyTasks && user?.id) params.append('assigned_to', user.id);
 
       const res = await api.get(`/admin/reports?${params.toString()}`);
       setReports(res.data.data || []);
@@ -294,6 +298,7 @@ export default function DaftarLaporan() {
             <option value="">Semua Sumber</option>
             <option value="internal">Internal (Kampus)</option>
             <option value="eksternal">Eksternal (Instansi / Masyarakat)</option>
+            <option value="sidak">Sidak Lapangan</option>
           </select>
 
           <select
@@ -307,13 +312,28 @@ export default function DaftarLaporan() {
             <option value="rendah">Urgensi Rendah</option>
           </select>
 
-          {(statusFilter || sourceFilter || urgencyFilter || search) && (
+          {/* Quick Filter: Tugas Saya */}
+          <button
+            type="button"
+            onClick={() => setOnlyMyTasks(!onlyMyTasks)}
+            className={`px-3 py-1.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 transition ${
+              onlyMyTasks 
+                ? 'bg-emerald-600 border-emerald-600 text-white shadow-xs' 
+                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <UserCheck className="w-3.5 h-3.5" />
+            {onlyMyTasks ? '✓ Ditugaskan ke Saya' : 'Tugas Saya Saja'}
+          </button>
+
+          {(statusFilter || sourceFilter || urgencyFilter || search || onlyMyTasks) && (
             <button
               onClick={() => {
                 setStatusFilter('');
                 setSourceFilter('');
                 setUrgencyFilter('');
                 setSearch('');
+                setOnlyMyTasks(false);
               }}
               className="text-red-500 hover:underline font-semibold ml-auto"
             >
@@ -344,14 +364,20 @@ export default function DaftarLaporan() {
                 <tr key={item.id} className="hover:bg-slate-50/70 transition">
                   <td className="py-3 px-4 font-mono font-bold text-slate-800">#{item.id}</td>
                   <td className="py-3 px-4">
-                    <span className="font-semibold text-slate-900 block">{item.kategori}</span>
+                    <span className="font-semibold text-slate-900 block">
+                      {item.kategori || (item.source === 'sidak' ? 'Temuan Sidak Lapangan' : 'Kategori Umum')}
+                    </span>
                   </td>
                   <td className="py-3 px-4">
                     <div className="space-y-0.5">
                       <span className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold ${
-                        item.source === 'eksternal' ? 'bg-blue-100 text-blue-700' : 'bg-slate-100 text-slate-700'
+                        item.source === 'eksternal'
+                          ? 'bg-blue-100 text-blue-700'
+                          : item.source === 'sidak'
+                          ? 'bg-indigo-100 text-indigo-700'
+                          : 'bg-slate-100 text-slate-700'
                       }`}>
-                        {item.source === 'eksternal' ? 'Eksternal' : 'Internal'}
+                        {item.source === 'eksternal' ? 'Eksternal' : item.source === 'sidak' ? 'Sidak' : 'Internal'}
                       </span>
                       <span className="block text-[11px] text-slate-400 capitalize">{item.mode}</span>
                     </div>
@@ -371,8 +397,20 @@ export default function DaftarLaporan() {
                       {item.urgency || 'sedang'}
                     </span>
                   </td>
-                  <td className="py-3 px-4 text-slate-600 font-medium">
-                    {item.assigned_name || '—'}
+                  <td className="py-3 px-4">
+                    {item.assigned_to === user?.id ? (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 shadow-xs">
+                        <span className="w-2 h-2 rounded-full bg-emerald-600 animate-pulse"></span>
+                        {item.assigned_name} (Tugas Anda)
+                      </span>
+                    ) : item.assigned_name ? (
+                      <span className="text-slate-800 font-semibold text-xs inline-flex items-center gap-1">
+                        <UserCheck className="w-3.5 h-3.5 text-secondary" />
+                        {item.assigned_name}
+                      </span>
+                    ) : (
+                      <span className="text-slate-400 text-xs italic">— Belum Ditugaskan —</span>
+                    )}
                   </td>
                   <td className="py-3 px-4">
                     <span className={`badge badge-${item.status}`}>

@@ -1,12 +1,41 @@
 const express = require('express');
 const { body, query, validationResult } = require('express-validator');
 const PDFDocument = require('pdfkit');
+const multer = require('multer');
+const path = require('path');
+const fs = require('fs');
+const crypto = require('crypto');
 const db = require('../config/database');
 const { authenticate, authorize } = require('../middleware/auth');
 const { decrypt } = require('../utils/crypto');
 const { logAudit } = require('../utils/audit');
+const { generateLetterDocxBuffer } = require('../utils/docxGenerator');
 
 const router = express.Router();
+
+const uploadDir = path.join(__dirname, '../../uploads');
+if (!fs.existsSync(uploadDir)) {
+  fs.mkdirSync(uploadDir, { recursive: true });
+}
+
+const signedStorage = multer.diskStorage({
+  destination: (req, file, cb) => cb(null, uploadDir),
+  filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    cb(null, `surat_ttd_${crypto.randomBytes(12).toString('hex')}${ext}`);
+  }
+});
+
+const uploadSigned = multer({
+  storage: signedStorage,
+  fileFilter: (req, file, cb) => {
+    const allowed = ['.pdf', '.jpg', '.jpeg', '.png'];
+    const ext = path.extname(file.originalname).toLowerCase();
+    if (allowed.includes(ext)) cb(null, true);
+    else cb(new Error('Format berkas hanya PDF, JPG, atau PNG.'), false);
+  },
+  limits: { fileSize: 15 * 1024 * 1024 }
+});
 
 // Semua route memerlukan autentikasi admin
 router.use(authenticate, authorize('admin', 'super_admin', 'anggota'));
@@ -40,6 +69,7 @@ router.get('/', async (req, res) => {
       category_id,
       source,
       urgency,
+      assigned_to,
       search,
       date_from,
       date_to,
@@ -64,6 +94,10 @@ router.get('/', async (req, res) => {
     if (urgency) {
       where += ' AND r.urgency = ?';
       params.push(urgency);
+    }
+    if (assigned_to) {
+      where += ' AND r.assigned_to = ?';
+      params.push(assigned_to);
     }
     if (date_from) {
       where += ' AND r.created_at >= ?';
@@ -265,7 +299,7 @@ router.get('/rekap-pdf', async (req, res) => {
         
         // Format kategori dan lokasi rapi
         const kategoriLokasi = `${r.kategori || '-'}\nLokasi: ${r.location || '-'}`;
-        const sumber = r.source === 'eksternal' ? 'Eksternal' : 'Internal';
+        const sumber = r.source === 'eksternal' ? 'Eksternal' : r.source === 'sidak' ? 'Sidak' : 'Internal';
         const urgensi = (r.urgency || 'sedang').charAt(0).toUpperCase() + (r.urgency || 'sedang').slice(1);
         const status = r.status.charAt(0).toUpperCase() + r.status.slice(1);
 
@@ -413,13 +447,44 @@ router.get('/:id', async (req, res) => {
       [id]
     );
 
+    // Info Sidak jika berasal dari sidak lapangan
+    let sidak = null;
+    if (report.sidak_id) {
+      const [sidakRows] = await db.query(
+        `SELECT s.*, u.nama as created_by_name
+         FROM sidak_records s
+         LEFT JOIN users u ON s.created_by = u.id
+         WHERE s.id = ?`,
+        [report.sidak_id]
+      );
+      if (sidakRows.length > 0) {
+        const [sidakAttachments] = await db.query(
+          'SELECT * FROM sidak_attachments WHERE sidak_id = ?',
+          [report.sidak_id]
+        );
+        sidak = { ...sidakRows[0], attachments: sidakAttachments };
+      }
+    }
+
+    // Riwayat surat tindak lanjut
+    const [letters] = await db.query(
+      `SELECT cl.*, u.nama as created_by_name
+       FROM case_letters cl
+       LEFT JOIN users u ON cl.created_by = u.id
+       WHERE cl.report_id = ?
+       ORDER BY cl.created_at DESC`,
+      [id]
+    );
+
     res.json({
       ...report,
       attachments,
       status_logs: statusLogs,
       reporter,
       external_info: externalInfo,
-      messages
+      messages,
+      sidak,
+      letters
     });
 
   } catch (error) {
@@ -507,6 +572,194 @@ router.patch('/:id/assign', [
   } catch (error) {
     console.error('Assign error:', error);
     res.status(500).json({ error: 'Terjadi kesalahan server.' });
+  }
+});
+
+/**
+ * PATCH /api/admin/reports/:id/classification
+ * Ubah tingkat pelanggaran (ringan/sedang/berat)
+ */
+router.patch('/:id/classification', [
+  body('tingkat_pelanggaran').isIn(['ringan', 'sedang', 'berat']).withMessage('Tingkat pelanggaran tidak valid.')
+], async (req, res) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ errors: errors.array() });
+    }
+
+    const { id } = req.params;
+    const { tingkat_pelanggaran } = req.body;
+    const urgencyMap = { ringan: 'rendah', sedang: 'sedang', berat: 'tinggi' };
+
+    const [rows] = await db.query('SELECT status, tingkat_pelanggaran FROM reports WHERE id = ?', [id]);
+    if (rows.length === 0) {
+      return res.status(404).json({ error: 'Laporan tidak ditemukan.' });
+    }
+
+    await db.query(
+      'UPDATE reports SET tingkat_pelanggaran = ?, urgency = ? WHERE id = ?',
+      [tingkat_pelanggaran, urgencyMap[tingkat_pelanggaran], id]
+    );
+
+    await db.query(
+      `INSERT INTO report_status_logs (report_id, from_status, to_status, public_note, internal_note, changed_by)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        rows[0].status,
+        rows[0].status,
+        null,
+        `Klasifikasi tingkat pelanggaran diubah dari ${rows[0].tingkat_pelanggaran || 'sedang'} menjadi ${tingkat_pelanggaran}.`,
+        req.user.id
+      ]
+    );
+
+    res.json({ message: 'Klasifikasi kasus berhasil diperbarui.', tingkat_pelanggaran });
+  } catch (error) {
+    console.error('Update classification error:', error);
+    res.status(500).json({ error: 'Gagal memperbarui klasifikasi kasus.' });
+  }
+});
+
+/**
+ * POST /api/admin/reports/:id/letters/generate-docx
+ * Simpan arsip surat ke DB & unduh file Word (.docx) yang dapat diedit
+ */
+router.post('/:id/letters/generate-docx', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const {
+      jenis_surat,
+      nomor_surat,
+      tanggal_surat,
+      perihal,
+      lampiran_info = '-',
+      ...snapshotData
+    } = req.body;
+
+    const validTypes = [
+      'peringatan',
+      'panggilan',
+      'panggilan_ortu',
+      'pernyataan_wajib_lapor',
+      'rujukan_konseling',
+      'bap'
+    ];
+    if (!validTypes.includes(jenis_surat)) {
+      return res.status(400).json({ error: 'Jenis surat tidak valid.' });
+    }
+
+    const [reports] = await db.query('SELECT id, status FROM reports WHERE id = ?', [id]);
+    if (reports.length === 0) {
+      return res.status(404).json({ error: 'Laporan kasus tidak ditemukan.' });
+    }
+
+    const tglSurat = tanggal_surat || new Date().toISOString().split('T')[0];
+    const finalSnapshot = {
+      ...snapshotData,
+      report_id: id,
+      jenis_surat,
+      nomor_surat,
+      tanggal_surat: tglSurat,
+      perihal,
+      lampiran_info
+    };
+
+    const [insertRes] = await db.query(
+      `INSERT INTO case_letters (report_id, jenis_surat, nomor_surat, tanggal_surat, perihal, lampiran_info, data_snapshot, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, jenis_surat, nomor_surat, tglSurat, perihal, lampiran_info, JSON.stringify(finalSnapshot), req.user.id]
+    );
+
+    await db.query(
+      `INSERT INTO report_status_logs (report_id, from_status, to_status, public_note, internal_note, changed_by)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        reports[0].status,
+        reports[0].status,
+        null,
+        `Menerbitkan surat tindak lanjut (${jenis_surat.replace(/_/g, ' ').toUpperCase()}) Nomor: ${nomor_surat}`,
+        req.user.id
+      ]
+    );
+
+    await logAudit(req.user.id, 'GENERATE_LETTER_DOCX', `report:${id}`, { letterId: insertRes.insertId, jenis_surat, nomor_surat }, req.ip);
+
+    const buffer = await generateLetterDocxBuffer(jenis_surat, finalSnapshot);
+    const safeFileName = `${jenis_surat}_Kasus_${id}_${nomor_surat.replace(/[^a-zA-Z0-9_-]/g, '_')}.docx`;
+
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFileName}"`);
+    res.send(buffer);
+  } catch (error) {
+    console.error('Generate DOCX error:', error);
+    res.status(500).json({ error: 'Gagal membuat dokumen Word (.docx).' });
+  }
+});
+
+/**
+ * GET /api/admin/reports/:id/letters/:letterId/docx
+ * Unduh ulang surat .docx dari arsip case_letters
+ */
+router.get('/:id/letters/:letterId/docx', async (req, res) => {
+  try {
+    const { id, letterId } = req.params;
+    const [rows] = await db.query(
+      'SELECT * FROM case_letters WHERE id = ? AND report_id = ?',
+      [letterId, id]
+    );
+
+    if (rows.length === 0) {
+      return res.status(404).json({ error: 'Arsip surat tidak ditemukan.' });
+    }
+
+    const letter = rows[0];
+    const snapshot = typeof letter.data_snapshot === 'string'
+      ? JSON.parse(letter.data_snapshot)
+      : (letter.data_snapshot || {});
+
+    const buffer = await generateLetterDocxBuffer(letter.jenis_surat, {
+      ...snapshot,
+      report_id: id,
+      nomor_surat: letter.nomor_surat,
+      tanggal_surat: letter.tanggal_surat,
+      perihal: letter.perihal,
+      lampiran_info: letter.lampiran_info
+    });
+
+    const safeFileName = `${letter.jenis_surat}_Kasus_${id}_${letter.nomor_surat.replace(/[^a-zA-Z0-9_-]/g, '_')}.docx`;
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFileName}"`);
+    res.send(buffer);
+  } catch (error) {
+    console.error('Redownload DOCX error:', error);
+    res.status(500).json({ error: 'Gagal mengunduh ulang file .docx.' });
+  }
+});
+
+/**
+ * POST /api/admin/reports/:id/letters/:letterId/upload-signed
+ * Unggah scan surat yang sudah ditandatangani basah
+ */
+router.post('/:id/letters/:letterId/upload-signed', uploadSigned.single('signed_file'), async (req, res) => {
+  try {
+    const { id, letterId } = req.params;
+    if (!req.file) {
+      return res.status(400).json({ error: 'Berkas hasil scan wajib diunggah.' });
+    }
+
+    const filePath = `/uploads/${req.file.filename}`;
+    await db.query(
+      'UPDATE case_letters SET file_signed_path = ? WHERE id = ? AND report_id = ?',
+      [filePath, letterId, id]
+    );
+
+    res.json({ message: 'Scan surat bertanda tangan berhasil diunggah.', file_signed_path: filePath });
+  } catch (error) {
+    console.error('Upload signed letter error:', error);
+    res.status(500).json({ error: 'Gagal mengunggah berkas surat.' });
   }
 });
 
